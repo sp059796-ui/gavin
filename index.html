@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>台股 AI 策略分析儀 - 極速非同步版</title>
+    
+    <!-- ⚡ 提早建立 API 伺服器連線，加入三通道預先連線 -->
+    <link rel="preconnect" href="https://api.finmindtrade.com">
+    <link rel="preconnect" href="https://query1.finance.yahoo.com">
+    <link rel="preconnect" href="https://api.allorigins.win">
+    <link rel="preconnect" href="https://corsproxy.io">
+    <link rel="preconnect" href="https://api.codetabs.com">
+    
+    <!-- 引入 Tailwind CSS 進行樣式排版 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 引入 React 與 ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    
+    <!-- 引入 Babel 以便在瀏覽器中編譯 JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- 引入 Recharts 圖表套件 -->
+    <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+    <script src="https://unpkg.com/react-is@18.2.0/umd/react-is.production.min.js"></script>
+    <script src="https://unpkg.com/recharts@2.1.12/umd/Recharts.js"></script>
+
+    <style>
+        body { background-color: #111827; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #1f2937; }
+        ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+        
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+        const { ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip: RechartsTooltip, ResponsiveContainer, Legend, ReferenceLine } = window.Recharts;
+
+        // --- 內建 SVG 圖示 ---
+        const Search = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>);
+        const TrendingUp = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>);
+        const TrendingDown = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>);
+        const Activity = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>);
+        const Users = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>);
+        const AlertCircle = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>);
+        const Zap = ({size=24, className=""}) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>);
+
+        // 🚀 擴充股票名稱字典，避免顯示純數字
+        const STOCK_MAPPING = {
+          "2330": "台積電", "2317": "鴻海", "2454": "聯發科", "2308": "台達電", "2303": "聯電",
+          "2881": "富邦金", "2882": "國泰金", "2891": "中信金", "2412": "中華電", "1301": "台塑",
+          "0050": "元大台灣50", "0056": "元大高股息", "00878": "國泰永續高股息", "00929": "復華台灣科技優息",
+          "00919": "群益台灣精選高股息", "00713": "元大台灣高息低波", "00940": "元大台灣價值高息",
+          "2603": "長榮", "2609": "陽明", "2615": "萬海", "2382": "廣達", "2357": "華碩",
+          "3008": "大立光", "2327": "國巨", "2379": "瑞昱", "2886": "兆豐金", "2884": "玉山金",
+          "2356": "英業達", "3231": "緯創", "2376": "技嘉", "2301": "光寶科", "6669": "緯穎",
+          "1101": "台泥", "1102": "亞泥", "1103": "嘉泥", "1104": "環泥", "1108": "幸福",
+          "1109": "信大", "1110": "東泥", "1201": "味全", "1203": "味王", "1210": "大成",
+          "1213": "大飲", "1215": "卜蜂", "1216": "統一", "1217": "愛之味", "1218": "泰山",
+          "1219": "福壽", "1220": "台榮", "1225": "福懋油", "1227": "佳格", "1229": "聯華",
+          "1231": "聯華食", "1232": "大統益", "1233": "天仁", "1234": "黑松", "1235": "興泰",
+          "1236": "宏亞", "1256": "鮮活果汁-KY", "1303": "南亞", "1304": "台聚", "1305": "華夏",
+          "1307": "三芳", "1308": "亞聚", "1309": "台達化", "1310": "台苯", "1312": "國喬",
+          "1313": "聯成", "1314": "中石化", "1315": "達新", "1316": "上曜", "1319": "東陽",
+          "1321": "大洋", "1323": "永裕", "1324": "地球", "1325": "恆大", "1326": "台化",
+          "1402": "遠東新", "1409": "新纖", "1410": "南染", "1413": "宏洲", "1414": "東和",
+          "1416": "廣豐", "1417": "嘉裕", "1418": "東華", "1419": "新紡", "1432": "大魯閣",
+          "1434": "福懋", "1435": "中福", "1436": "華友聯", "1437": "勤益控", "1438": "三地開發",
+          "1439": "雋揚", "1440": "南紡", "1441": "大東", "1442": "名軒", "1444": "力麗",
+          "1445": "大宇", "1446": "宏和", "1447": "力鵬", "1451": "年興", "1452": "宏益",
+          "1455": "集盛", "1457": "宜進", "1459": "聯發", "1460": "宏遠", "1476": "儒鴻",
+          "1477": "聚陽", "1503": "士電", "1504": "東元", "1513": "中興電", "1514": "亞力",
+          "1519": "華城", "1536": "和大", "1537": "廣隆", "1540": "喬福", "1529": "樂事綠能",
+          "1558": "伸興", "1560": "中砂", "1590": "亞德客-KY", "1605": "華新", "1609": "大亞",
+          "1702": "南僑", "1707": "葡萄王", "1722": "台肥", "1723": "中碳", "1737": "臺鹽",
+          "1760": "寶齡富錦", "1789": "神隆", "1795": "美時", "1802": "台玻", "1907": "永豐餘",
+          "2002": "中鋼", "2014": "中鴻", "2049": "上銀", "2059": "川湖", "2419": "仲琦",
+          "2105": "正新", "2323": "中環", "2207": "和泰車", "2455": "全新", "2324": "仁寶",
+          "2344": "華邦電", "2345": "智邦", "2367": "耀華", "2363": "矽統", "2374": "佳能",
+          "2353": "宏碁", "2365": "昆盈", "2352": "佳世達", "2312": "金寶", "2464": "盟立",
+          "2383": "台光電", "2395": "研華", "2402": "毅嘉", "2392": "正崴", "2408": "南亞科",
+          "2474": "可成", "2436": "偉全電", "2498": "宏達電", "2633": "台灣高鐵", "2646": "星宇航空","2449":"京元電子",
+          "2727": "王品", "2634": "漢翔", "2801": "彰銀", "2885": "元大金", "2883": "凱基金",
+          "2912": "統一超", "3002": "歐格", "3003": "健和興", "3004": "豐達科", "3005": "神基",
+          "3006": "晶豪科", "3010": "華立", "3011": "今皓", "3013": "晟銘電", "3014": "聯陽",
+          "3015": "全漢", "3016": "嘉晶", "3017": "奇鋐", "3018": "隆銘綠能", "3019": "亞光",
+          "3021": "鴻名", "3022": "威強電", "3023": "信邦", "3024": "憶聲", "3025": "星通",
+          "3026": "禾伸堂", "3027": "盛達", "3028": "增你強", "3029": "零壹", "3030": "德律",
+          "3031": "佰鴻", "3032": "偉訓", "3033": "威健", "3034": "聯詠", "3035": "智原",
+          "3036": "文曄", "3037": "欣興", "3038": "全台", "3040": "遠見", "3041": "揚智",
+          "3042": "晶技", "3043": "科風", "3044": "健鼎", "3045": "台灣大", "3046": "建碁",
+          "3047": "訊舟", "3048": "益登", "3049": "精金", "3050": "鈺德", "3051": "力特",
+          "3052": "夆典", "3054": "立萬利", "3055": "蔚華科", "3056": "富華新", "3057": "喬鼎",
+          "3058": "立德", "3059": "華晶科", "3060": "銘異", "3062": "建漢", "3090": "日電貿",
+          "3092": "鴻碩", "3094": "聯傑", "3130": "一零四", "3135": "凌航", "3138": "耀登",
+          "3149": "正達", "3164": "景岳", "3167": "大量", "3168": "眾福科", "3189": "景碩",
+          "3209": "全科", "3229": "晟鈦", "3257": "虹冠電", "3266": "昇陽", "3296": "勝德",
+          "3305": "昇貿", "3308": "聯德", "3311": "閎暉", "3312": "弘憶股", "3321": "同泰",
+          "3338": "泰碩", "3306": "鼎天", "3346": "麗清", "3356": "奇偶", "3376": "新日興",
+          "3380": "明泰", "3406": "玉晶光", "3413": "京鼎", "3416": "融程電", "3419": "譁裕",
+          "3432": "台端", "3437": "榮創", "3443": "創意", "3447": "展達", "3450": "聯鈞",
+          "3454": "晶睿", "3481": "群創", "3494": "誠研", "3501": "維熹", "3504": "揚明光", "3491": "昇達科",
+          "3515": "華擎", "3518": "柏騰", "3528": "安馳", "3530": "晶相光", "3532": "台勝科",
+          "3533": "嘉澤", "3535": "晶彩科", "3543": "州巧", "3545": "敦泰", "3550": "聯穎",
+          "3557": "嘉威", "3563": "牧德", "3576": "聯合再生", "3583": "辛耘", "3588": "通嘉",
+          "3591": "艾笛森", "3592": "瑞鼎", "3593": "力銘", "3596": "智易", "3605": "宏致",
+          "3607": "谷崧", "3617": "碩天", "3622": "洋華", "3645": "達邁", "3652": "精聯",
+          "3653": "健策", "3661": "世芯-KY", "3665": "貿聯-KY", "3669": "圓展", "3673": "TPK-KY",
+          "3679": "新至陞", "3686": "達能", "3694": "海華", "3701": "大眾控", "3702": "大聯大",
+          "3703": "欣陸", "3704": "合勤控", "3705": "永信", "3706": "神達", "3708": "上緯投控",
+          "3711": "日月光投控", "3712": "永崴投控", "3714": "富采", "3715": "定穎投控", "3716": "中化控股",
+          "3717": "聯嘉投控","8070":"長華", "6770": "力積電","4952":"凌通","6190":"萬泰科",
+        };
+
+        const fetchLivePriceEngine = async (ticker) => {
+            try {
+              const fetchSuffix = async (suffix) => {
+                const timestamp = Date.now();
+                const url = `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}.${suffix}?interval=1m&range=1d&_t=${timestamp}`;
+                const encodedUrl = encodeURIComponent(url);
+                
+                const p1 = fetch(`https://api.allorigins.win/raw?url=${encodedUrl}`, { cache: "no-store" }).then(r => r.json());
+                const p2 = fetch(`https://corsproxy.io/?${encodedUrl}`, { cache: "no-store" }).then(r => r.json());
+                const p3 = fetch(`https://api.codetabs.com/v1/proxy/?quest=${encodedUrl}`, { cache: "no-store" }).then(r => r.json());
+                
+                return await Promise.any([p1, p2, p3]);
+              };
+              
+              let yData = await fetchSuffix('TW').catch(() => null);
+              if (!yData?.chart?.result?.[0]) yData = await fetchSuffix('TWO').catch(() => null);
+
+              if (yData?.chart?.result?.[0]?.meta) {
+                const result = yData.chart.result[0];
+                const meta = result.meta;
+                
+                const timestamps = result.timestamp || [];
+                const closes = result.indicators?.quote?.[0]?.close || [];
+                const intraday = timestamps.map((ts, i) => {
+                  const d = new Date(ts * 1000);
+                  return {
+                    time: d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }),
+                    price: closes[i] !== null ? parseFloat(closes[i].toFixed(2)) : null
+                  };
+                }).filter(d => d.price !== null);
+
+                return {
+                    current: {
+                        price: meta.regularMarketPrice,
+                        change: meta.regularMarketPrice - meta.chartPreviousClose,
+                        changePercent: ((meta.regularMarketPrice - meta.chartPreviousClose) / meta.chartPreviousClose) * 100,
+                        volume: Math.round(meta.regularMarketVolume / 1000),
+                        prevClose: meta.chartPreviousClose,
+                        isRealTime: true
+                    },
+                    intraday
+                };
+              }
+            } catch(e) { console.warn("即時報價通道壅塞", e); }
+            return null;
+        };
+
+        const fetchHistoricalData = async (ticker) => {
+          const endDate = new Date();
+          const startDate = new Date();
+          startDate.setDate(endDate.getDate() - 60);
+          const startStr = startDate.toISOString().split('T')[0];
+          const endStr = endDate.toISOString().split('T')[0];
+
+          const livePromise = fetchLivePriceEngine(ticker);
+
+          const priceUrl = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=${ticker}&start_date=${startStr}&end_date=${endStr}`;
+          const instUrl = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInstitutionalInvestorsBuySell&data_id=${ticker}&start_date=${startStr}&end_date=${endStr}`;
+
+          const [priceRes, instRes] = await Promise.all([
+            fetch(priceUrl),
+            fetch(instUrl).catch(() => ({ json: () => ({ data: [] }) }))
+          ]);
+
+          const priceJson = await priceRes.json();
+          const instJson = await instRes.json();
+
+          if (!priceJson.data || priceJson.data.length === 0) throw new Error('找不到報價資料');
+
+          const instMap = {};
+          if (instJson.data) {
+            instJson.data.forEach(item => {
+              if (!instMap[item.date]) instMap[item.date] = { foreign: 0, trust: 0, dealer: 0 };
+              const netBuyLots = Math.round((item.buy - item.sell) / 1000);
+              if (item.name.includes('Foreign')) instMap[item.date].foreign += netBuyLots;
+              else if (item.name.includes('Investment_Trust')) instMap[item.date].trust += netBuyLots;
+              else if (item.name.includes('Dealer')) instMap[item.date].dealer += netBuyLots;
+            });
+          }
+
+          const dataList = priceJson.data;
+          const history = [];
+          
+          let ema12 = dataList[0].close, ema26 = dataList[0].close, macdSignal = 0, k = 50, d = 50, avgGain = 0, avgLoss = 0;
+
+          dataList.forEach((day, idx) => {
+            const ma5 = idx >= 4 ? dataList.slice(idx-4, idx+1).reduce((s,d)=>s+d.close,0)/5 : null;
+            const ma10 = idx >= 9 ? dataList.slice(idx-9, idx+1).reduce((s,d)=>s+d.close,0)/10 : null;
+            const ma20 = idx >= 19 ? dataList.slice(idx-19, idx+1).reduce((s,d)=>s+d.close,0)/20 : null;
+            
+            ema12 = day.close * (2/13) + ema12 * (11/13);
+            ema26 = day.close * (2/27) + ema26 * (25/27);
+            const dif = ema12 - ema26;
+            macdSignal = dif * (2/10) + macdSignal * (8/10);
+            const osc = dif - macdSignal;
+
+            let rsv = 50;
+            if (idx >= 8) {
+              const range = dataList.slice(idx-8, idx+1);
+              const high = Math.max(...range.map(r=>r.max || r.close));
+              const low = Math.min(...range.map(r=>r.min || r.close));
+              if (high !== low) rsv = ((day.close - low) / (high - low)) * 100;
+            }
+            k = (2/3) * k + (1/3) * rsv;
+            d = (2/3) * d + (1/3) * k;
+
+            if (idx > 0) {
+              const diff = day.close - dataList[idx-1].close;
+              avgGain = (avgGain * 13 + Math.max(0, diff)) / 14;
+              avgLoss = (avgLoss * 13 + Math.max(0, -diff)) / 14;
+            }
+            const rsi = avgLoss === 0 ? 100 : 100 - (100 / (1 + (avgGain / avgLoss)));
+
+            const inst = instMap[day.date] || { foreign: 0, trust: 0, dealer: 0 };
+            history.push({
+              date: day.date.substring(5).replace('-', '/'),
+              price: day.close, volume: Math.round(day.Trading_Volume / 1000),
+              ...inst, ma5, ma10, ma20, dif, macd: macdSignal, osc, 
+              oscPos: osc > 0 ? osc : 0, oscNeg: osc < 0 ? osc : 0, k, d, rsi
+            });
+          });
+
+          const recentHistory = history.slice(-30);
+          const latest = recentHistory[recentHistory.length - 1];
+          const prev = recentHistory[recentHistory.length - 2] || latest;
+          
+          const recentHigh = Math.max(...recentHistory.map(d => d.price));
+          const recentLow = Math.min(...recentHistory.map(d => d.price));
+          const fibLevels = {
+            '61.8': parseFloat((recentHigh - (recentHigh - recentLow) * 0.618).toFixed(2)),
+            '50.0': parseFloat((recentHigh - (recentHigh - recentLow) * 0.5).toFixed(2)),
+            '38.2': parseFloat((recentHigh - (recentHigh - recentLow) * 0.382).toFixed(2))
+          };
+
+          const resultPayload = { 
+              ticker, 
+              name: STOCK_MAPPING[ticker] || ticker, 
+              history: recentHistory, 
+              intraday: [], 
+              fibLevels, 
+              current: {
+                price: latest.price, 
+                change: latest.price - prev.price, 
+                changePercent: ((latest.price - prev.price) / prev.price) * 100,
+                volume: latest.volume, 
+                foreign: latest.foreign, 
+                trust: latest.trust, 
+                dealer: latest.dealer,
+                isRealTime: false, 
+                prevClose: prev.price
+              }
+          };
+
+          try {
+              const liveInfo = await livePromise;
+              if (liveInfo) {
+                  resultPayload.current = { ...resultPayload.current, ...liveInfo.current };
+                  resultPayload.intraday = liveInfo.intraday;
+              }
+          } catch(e) {}
+
+          return resultPayload;
+        };
+
+        function App() {
+          const [searchInput, setSearchInput] = useState('2356');
+          const [stockData, setStockData] = useState(null);
+          const [loading, setLoading] = useState(false);
+          const [activeTab, setActiveTab] = useState('technical'); 
+          const [isLiveMode, setIsLiveMode] = useState(true);
+          const [lastUpdate, setLastUpdate] = useState('');
+
+          const fetchLiveDataAndUpdateState = async (tickerToFetch) => {
+             const liveInfo = await fetchLivePriceEngine(tickerToFetch);
+             if (liveInfo) {
+                 setStockData(prev => {
+                     if (!prev || prev.ticker !== tickerToFetch) return prev;
+                     return {
+                         ...prev,
+                         current: { ...prev.current, ...liveInfo.current },
+                         intraday: liveInfo.intraday
+                     };
+                 });
+                 setLastUpdate(new Date().toLocaleTimeString());
+             }
+          };
+
+          const handleSearch = async (tickerStr, silent = false) => {
+            const ticker = tickerStr.trim();
+            if (!silent) {
+                setLoading(true);
+                setStockData(null); // 強制清空舊畫面，避免視覺錯亂殘留
+            }
+            try {
+              const baseData = await fetchHistoricalData(ticker);
+              setStockData(baseData);
+              setLastUpdate(new Date().toLocaleTimeString());
+              if (!silent) setLoading(false); 
+              
+              if (isLiveMode && !baseData.current.isRealTime) {
+                fetchLiveDataAndUpdateState(ticker);
+              }
+            } catch (e) { 
+              console.error(e); 
+              if (!silent) setLoading(false); 
+            }
+          };
+
+          useEffect(() => { handleSearch('2356'); }, []); // 預設載入 2356 英業達測試
+
+          useEffect(() => {
+              if (isLiveMode && stockData?.ticker) {
+                  fetchLiveDataAndUpdateState(stockData.ticker);
+              }
+          }, [isLiveMode]);
+
+          useEffect(() => {
+            let timerId;
+            let isSubscribed = true;
+
+            const scheduleNextUpdate = () => {
+              if (!isLiveMode || !stockData?.ticker) return;
+              const randomDelay = Math.floor(Math.random() * (90000 - 45000 + 1)) + 45000;
+              timerId = setTimeout(() => {
+                if (isSubscribed && isLiveMode) {
+                  fetchLiveDataAndUpdateState(stockData.ticker).then(() => {
+                     scheduleNextUpdate();
+                  });
+                }
+              }, randomDelay);
+            };
+
+            if (isLiveMode && stockData) {
+              scheduleNextUpdate();
+            }
+
+            return () => {
+              isSubscribed = false;
+              if (timerId) clearTimeout(timerId);
+            };
+          }, [isLiveMode, stockData?.ticker]);
+
+          const analysis = useMemo(() => {
+            if (!stockData) return null;
+            let score = 55;
+            let comments = [];
+            const { current, history, fibLevels } = stockData;
+            const latest = history[history.length - 1];
+            const prev = history[history.length - 2] || latest;
+
+            if (isLiveMode) {
+                if (!current.isRealTime) {
+                    comments.push(`⚡ 【即時報價連線中...】系統正在背景為您連接高速節點，請稍候。目前顯示昨日收盤狀態。`);
+                } else {
+                    comments.push(`⚡ 【即時報價訊號】目前盤中即時價 ${current.price.toFixed(2)}，單日${current.change >= 0 ? '上漲' : '下跌'} ${Math.abs(current.changePercent).toFixed(2)}%。`);
+                }
+                
+                if (current.price > latest.ma5) {
+                  if (current.changePercent > 1) {
+                    score += 15;
+                    comments.push("🚀 【當沖短波】動能強勁且站穩 5 日線，趨勢偏多操作，盤中拉回可伺機佈局。");
+                  } else {
+                    score += 10;
+                    comments.push("📈 【當沖短波】價格守在 5 日線之上，維持多方格局，可觀察後續量能。");
+                  }
+                } else {
+                  if (current.changePercent < -1) {
+                    score -= 15;
+                    comments.push("⚠️ 【當沖短波】跌破 5 日線且趨勢走弱賣壓重，應避開買盤或反向避險。");
+                  } else {
+                    score -= 10;
+                    comments.push("⚖️ 【當沖短波】股價落於 5 日線下方，短線動能偏弱，建議高拋低吸為主。");
+                  }
+                }
+            } else {
+                comments.push(`📊 【盤後報價總結】今日最新收盤價為 ${current.price.toFixed(2)}，單日${current.change >= 0 ? '上漲' : '下跌'} ${Math.abs(current.changePercent).toFixed(2)}%。`);
+                
+                if (current.price > latest.ma5) {
+                  score += 12;
+                  comments.push("📈 【波段趨勢】日K站穩 5 日均線，短線多頭格局成型，有利明日後續表現。");
+                } else {
+                  score -= 12;
+                  comments.push("📉 【波段趨勢】日K跌破 5 日均線，短線轉為弱勢震盪，需防禦回檔風險。");
+                }
+            }
+
+            if (current.price > latest.ma10) { 
+                score += 5; 
+                comments.push("🔴 【均線防守】股價位於紅色 10 日均線之上，中短線具備防守支撐。"); 
+            } else {
+                score -= 5;
+                comments.push("⭕ 【均線轉弱】股價失守紅色 10 日均線，下檔支撐力道轉弱。");
+            }
+
+            if (latest.osc > 0 && prev.osc <= 0) { score += 10; comments.push("🔥 【指標動能】MACD 柱狀圖翻紅，波段多方動能顯著增加。"); }
+            else if (latest.osc < 0 && prev.osc >= 0) { score -= 10; comments.push("❄️ 【指標動能】MACD 柱狀圖翻綠，波段多方動能開始衰退。"); }
+
+            if (current.trust > 300) { score += 10; comments.push(`💰 【法人籌碼】最新投信單日買超達 ${current.trust} 張，具備法人護盤優勢。`); }
+            else if (current.trust < -300) { score -= 10; comments.push(`💸 【法人籌碼】最新投信單日賣超達 ${Math.abs(current.trust)} 張，須留意結帳賣壓。`); }
+            
+            const isNearFib = Object.entries(fibLevels).find(([lv, price]) => Math.abs(current.price - price) / price < 0.015);
+            if (isNearFib) comments.push(`📐 【位階支壓】目前位於斐波那契 ${isNearFib[0]}% 水位 (${isNearFib[1]}) 附近，此處為關鍵多空爭奪區。`);
+
+            let action = "觀望 (Hold)";
+            if (score >= 70) action = "強烈建議買進 (Buy)";
+            else if (score <= 45) action = "建議減碼賣出 (Sell)";
+
+            let strategyTitle = isLiveMode ? '💡 盤中當沖 / 短波段策略' : '💡 盤後總結 / 明日波段策略';
+            let strategyText = "";
+            
+            if (isLiveMode) {
+                strategyText = score >= 65 
+                    ? "盤中趨勢偏多，若量縮拉回守穩紅色 10 日線，可視為當沖或短波段的不錯切入點。" 
+                    : score <= 45 
+                    ? "盤中走勢偏弱，建議縮減部位並嚴格執行停損，等待明確的底部反轉訊號再動作。" 
+                    : "目前盤勢橫盤震盪，方向尚未明朗，建議維持觀望，靜待帶量突破均線糾結處。";
+            } else {
+                strategyText = score >= 65 
+                    ? "日K趨勢偏多，配合籌碼與指標正向發展，明日若開盤回測均線不破，可逢低佈局波段多單。" 
+                    : score <= 45 
+                    ? "日K跌破關鍵支撐且籌碼轉弱，建議明日若有反彈應逢高減碼，嚴格控管資金風險。" 
+                    : "目前日K處於上有壓下有撐的整理區間，建議空手觀望，靜待法人連續買盤表態後再行切入。";
+            }
+
+            return { score, comments, action, strategyTitle, strategyText };
+          }, [stockData, isLiveMode]);
+
+          const showIntradayChart = isLiveMode && activeTab === 'technical' && stockData?.intraday?.length > 0;
+          const chartData = showIntradayChart ? stockData.intraday : stockData?.history;
+          const xAxisKey = showIntradayChart ? "time" : "date";
+
+          return (
+            <div className="min-h-screen bg-gray-900 text-gray-100 p-4 md:p-8 font-sans">
+              <div className="max-w-6xl mx-auto space-y-6">
+                
+                {/* 標題欄 */}
+                <div className="flex flex-col md:flex-row justify-between items-center bg-gray-800 p-6 rounded-2xl shadow-lg border border-gray-700">
+                  <div>
+                    <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 to-purple-500 bg-clip-text text-transparent">台股 AI 策略分析儀</h1>
+                    <div className="flex items-center mt-3">
+                      <label className="flex items-center cursor-pointer">
+                        <input type="checkbox" className="sr-only" checked={isLiveMode} onChange={e => setIsLiveMode(e.target.checked)} />
+                        <div className={`w-10 h-6 rounded-full transition-colors ${isLiveMode ? 'bg-green-500' : 'bg-gray-600'}`}>
+                          <div className={`w-4 h-4 bg-white rounded-full m-1 transition-transform ${isLiveMode ? 'translate-x-4' : ''}`}></div>
+                        </div>
+                        <span className="ml-2 text-sm font-medium text-gray-400">
+                          {isLiveMode ? "盤中即時分析 (高速防快取連線)" : "盤後波段分析 (關閉即時)"}
+                        </span>
+                      </label>
+                      {isLiveMode && <span className="ml-3 text-xs text-green-400 animate-pulse">🔴 即時連線: {lastUpdate}</span>}
+                    </div>
+                  </div>
+                  
+                  <div className="mt-4 md:mt-0 flex w-full md:w-auto">
+                    <input type="text" value={searchInput} onChange={e => setSearchInput(e.target.value)} placeholder="代號 (例: 2356)" className="bg-gray-900 border border-gray-600 text-white px-4 py-2 rounded-l-lg focus:outline-none w-full md:w-48" onKeyDown={e => e.key === 'Enter' && handleSearch(searchInput)} />
+                    <button onClick={() => handleSearch(searchInput)} className="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-r-lg transition-colors"><Search size={20} /></button>
+                  </div>
+                </div>
+
+                {loading ? (
+                  <div className="flex justify-center items-center h-64 text-blue-400"><Activity className="animate-spin mr-3" /> 極速抓取分析資料中...</div>
+                ) : !stockData ? (
+                  <div className="flex justify-center items-center h-64 text-gray-500">查無資料，請確認代號是否正確</div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                      {/* 價格板 */}
+                      <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 col-span-2 flex justify-between items-center relative overflow-hidden">
+                        <div className="z-10">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="text-2xl font-bold">{stockData.name}</span>
+                            <span className="text-gray-400">({stockData.ticker})</span>
+                            {isLiveMode && stockData.current.isRealTime && <span className="text-[10px] px-2 py-0.5 bg-red-500/20 text-red-400 border border-red-500/50 rounded-md animate-pulse">🔴 盤中即時</span>}
+                          </div>
+                          <div className="flex items-end gap-3">
+                            <span className={`text-4xl font-bold ${stockData.current.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{stockData.current.price.toFixed(2)}</span>
+                            <span className={`text-lg ${stockData.current.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{stockData.current.change >= 0 ? '▲' : '▼'}{Math.abs(stockData.current.change).toFixed(2)} ({stockData.current.changePercent.toFixed(2)}%)</span>
+                          </div>
+                        </div>
+                        <div className="text-right z-10 text-sm">
+                          <p className="text-gray-400">當日成交量</p>
+                          <p className="text-xl font-bold text-blue-400">{stockData.current.volume.toLocaleString()} 張</p>
+                        </div>
+                        <Activity size={100} className="absolute -right-6 -bottom-6 text-gray-700 opacity-20" />
+                      </div>
+
+                      {/* AI 評分板 */}
+                      <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 col-span-2 flex justify-between items-center">
+                        <div>
+                          <p className="text-gray-400 text-xs mb-1">AI 綜合評點</p>
+                          <h3 className={`text-2xl font-bold ${analysis.score >= 65 ? 'text-red-400' : analysis.score <= 45 ? 'text-green-400' : 'text-yellow-400'}`}>{analysis.action}</h3>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-3xl font-bold text-white">{analysis.score} <span className="text-sm font-normal text-gray-500">分</span></p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                      <div className="lg:col-span-2 bg-gray-800 rounded-xl border border-gray-700 flex flex-col">
+                        <div className="flex border-b border-gray-700 p-1 overflow-x-auto scrollbar-hide">
+                          {[
+                            {id: 'technical', n: isLiveMode ? '趨勢分析圖' : '日K趨勢圖'},
+                            {id: 'chip', n: '籌碼面'},
+                            {id: 'macd', n: 'MACD'},
+                            {id: 'kd', n: 'KD 指標'},
+                            {id: 'rsi', n: 'RSI 指標'}
+                          ].map(t => (
+                            <button key={t.id} onClick={() => setActiveTab(t.id)} className={`flex-1 py-3 px-2 text-xs font-medium transition-colors rounded-lg whitespace-nowrap ${activeTab === t.id ? 'bg-gray-700 text-white' : 'text-gray-400'}`}>
+                              {t.n}
+                            </button>
+                          ))}
+                        </div>
+                        
+                        <div className="p-4 flex-1 min-h-[420px]">
+                                <ResponsiveContainer width="100%" height={380}>
+                                  <ComposedChart data={chartData}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} />
+                                    <XAxis dataKey={xAxisKey} stroke="#6B7280" tick={{fontSize: 10}} />
+                                    <YAxis stroke="#6B7280" tick={{fontSize: 10}} domain={['auto', 'auto']} />
+                                    <RechartsTooltip contentStyle={{ backgroundColor: '#1F2937', border: 'none', borderRadius: '8px' }} />
+                                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                                    
+                                    {showIntradayChart && (
+                                      <>
+                                        <Line type="monotone" dataKey="price" stroke="#3B82F6" strokeWidth={3} dot={false} name="盤中即時價" />
+                                        <ReferenceLine y={stockData.current.prevClose} stroke="#9CA3AF" strokeDasharray="3 3" opacity={0.8} label={{ position: 'insideTopLeft', value: `昨收防守 (${stockData.current.prevClose})`, fill: '#9CA3AF', fontSize: 10, offset: 5 }} />
+                                      </>
+                                    )}
+                                    
+                                    {activeTab === 'technical' && !showIntradayChart && (
+                                      <>
+                                        <Line type="monotone" dataKey="price" stroke="#3B82F6" strokeWidth={3} dot={false} name="價格" />
+                                        <Line type="monotone" dataKey="ma5" stroke="#F59E0B" strokeWidth={1.5} dot={false} name="5MA" />
+                                        <Line type="monotone" dataKey="ma10" stroke="#EF4444" strokeWidth={1.5} dot={false} name="10MA (紅)" />
+                                        <Line type="monotone" dataKey="ma20" stroke="#8B5CF6" strokeWidth={1.5} dot={false} name="20MA" />
+                                        <ReferenceLine y={stockData.fibLevels['61.8']} stroke="#10B981" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: `Fib 61.8% (${stockData.fibLevels['61.8']})`, fill: '#10B981', fontSize: 10, offset: 5 }} />
+                                        <ReferenceLine y={stockData.fibLevels['50.0']} stroke="#F59E0B" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: `Fib 50.0% (${stockData.fibLevels['50.0']})`, fill: '#F59E0B', fontSize: 10, offset: 5 }} />
+                                        <ReferenceLine y={stockData.fibLevels['38.2']} stroke="#EF4444" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: `Fib 38.2% (${stockData.fibLevels['38.2']})`, fill: '#EF4444', fontSize: 10, offset: 5 }} />
+                                      </>
+                                    )}
+
+                                    {activeTab === 'macd' && (
+                                      <>
+                                        <Bar dataKey="oscPos" fill="#EF4444" name="OSC+" />
+                                        <Bar dataKey="oscNeg" fill="#10B981" name="OSC-" />
+                                        <Line dataKey="dif" stroke="#3B82F6" dot={false} name="DIF" />
+                                        <Line dataKey="macd" stroke="#F59E0B" dot={false} name="MACD" />
+                                      </>
+                                    )}
+                                    {activeTab === 'kd' && (
+                                      <>
+                                        <Line dataKey="k" stroke="#3B82F6" strokeWidth={2} dot={false} name="K值" />
+                                        <Line dataKey="d" stroke="#F59E0B" strokeWidth={2} dot={false} name="D值" />
+                                        <ReferenceLine y={80} stroke="#EF4444" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: '超買 (80)', fill: '#EF4444', fontSize: 10, offset: 5 }} />
+                                        <ReferenceLine y={20} stroke="#10B981" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: '超賣 (20)', fill: '#10B981', fontSize: 10, offset: 5 }} />
+                                      </>
+                                    )}
+                                    {activeTab === 'rsi' && (
+                                      <>
+                                        <Line dataKey="rsi" stroke="#8B5CF6" strokeWidth={2} dot={false} name="RSI (14)" />
+                                        <ReferenceLine y={70} stroke="#EF4444" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: '超買 (70)', fill: '#EF4444', fontSize: 10, offset: 5 }} />
+                                        <ReferenceLine y={30} stroke="#10B981" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: '超賣 (30)', fill: '#10B981', fontSize: 10, offset: 5 }} />
+                                      </>
+                                    )}
+                                    {activeTab === 'chip' && (
+                                      <>
+                                        <Bar dataKey="foreign" fill="#3B82F6" name="外資" />
+                                        <Bar dataKey="trust" fill="#EF4444" name="投信" />
+                                        <Bar dataKey="dealer" fill="#10B981" name="自營商" />
+                                      </>
+                                    )}
+                                  </ComposedChart>
+                                </ResponsiveContainer>
+                            
+                            <div className="mt-4 p-4 bg-gray-900/80 rounded-lg border border-gray-700 shadow-inner">
+                              {activeTab === 'technical' && isLiveMode && (
+                                <div>
+                                  <p className="font-bold text-blue-400 mb-2 flex items-center text-sm"><TrendingUp size={16} className="mr-1"/> 盤中即時走勢說明</p>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-300">
+                                    <p><span className="text-blue-400 font-bold">即時線型：</span> 呈現今日開盤至今的每 1 分鐘價格走勢。</p>
+                                    <p><span className="text-gray-400 font-bold">昨收防守線：</span> 虛線為昨日收盤價，可判斷今日為強勢(線上)或弱勢(線下)。</p>
+                                    <p><span className="text-red-400 font-bold">當沖運用：</span> 觀察價格是否能突破早盤高點，或在昨收附近獲得支撐。</p>
+                                  </div>
+                                </div>
+                              )}
+                              
+                              {activeTab === 'technical' && !isLiveMode && (
+                                <div>
+                                  <p className="font-bold text-blue-400 mb-2 flex items-center text-sm"><TrendingUp size={16} className="mr-1"/> 日K趨勢與均線說明</p>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-300">
+                                    <p><span className="text-yellow-500 font-bold">5MA (5日線)：</span> 極短線多空分水嶺，站上代表極短線強勢。</p>
+                                    <p><span className="text-red-400 font-bold">10MA (10日線)：</span> 短波段防守線，強勢股拉回通常不破此線。</p>
+                                    <p><span className="text-purple-400 font-bold">20MA (月線)：</span> 中期多空生命線，用來辨識大趨勢。</p>
+                                    <p><span className="text-gray-400 font-bold">斐波那契 (Fib)：</span> 黃金分割率，尋找潛在的關鍵支撐與壓力位。</p>
+                                  </div>
+                                </div>
+                              )}
+
+                              {activeTab === 'macd' && (
+                                <div>
+                                  <p className="font-bold text-blue-400 mb-2 flex items-center text-sm"><Activity size={16} className="mr-1"/> MACD 指標說明 (判斷動能強弱)</p>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-300">
+                                    <p><span className="text-blue-400 font-bold">DIF (快線)：</span> 短長期均線差距，線頭向上代表短期動能轉強。</p>
+                                    <p><span className="text-yellow-500 font-bold">黃金交叉：</span> DIF 由下往上穿過 MACD (綠柱轉紅柱)，視為買進訊號。</p>
+                                    <p><span className="text-red-400 font-bold">OSC+ (紅柱)：</span> DIF大於MACD，<span className="font-bold text-white">多方控盤</span>，紅柱變長代表漲勢擴大。</p>
+                                    <p><span className="text-green-400 font-bold">OSC- (綠柱)：</span> DIF小於MACD，<span className="font-bold text-white">空方控盤</span>，綠柱變長代表跌勢加重。</p>
+                                  </div>
+                                </div>
+                              )}
+                              {activeTab === 'kd' && (
+                                <div>
+                                  <p className="font-bold text-blue-400 mb-2 flex items-center text-sm"><TrendingUp size={16} className="mr-1"/> KD 隨機指標說明 (判斷超買超賣)</p>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-300">
+                                    <p><span className="text-red-400 font-bold">超買區 (>80)：</span> 股價短線可能<span className="font-bold text-white">過熱</span>，留意隨時回檔的風險。</p>
+                                    <p><span className="text-green-400 font-bold">超賣區 (&lt;20)：</span> 股價短線可能<span className="font-bold text-white">超跌</span>，留意落底反彈的契機。</p>
+                                    <p><span className="text-yellow-500 font-bold">黃金交叉：</span> 藍色 K 線向上突破橘色 D 線 (買進訊號)。</p>
+                                    <p><span className="text-gray-400 font-bold">死亡交叉：</span> 藍色 K 線向下穿破橘色 D 線 (賣出訊號)。</p>
+                                  </div>
+                                </div>
+                              )}
+                              {activeTab === 'rsi' && (
+                                <div>
+                                  <p className="font-bold text-blue-400 mb-2 flex items-center text-sm"><Activity size={16} className="mr-1"/> RSI 相對強弱指標說明 (14日參數)</p>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-300">
+                                    <p><span className="text-gray-300 font-bold">基本概念：</span> 衡量近期股價「買盤與賣盤的強弱比例」。</p>
+                                    <p><span className="text-gray-400 font-bold">多空分水嶺 (50)：</span> 數值 &gt; 50 偏多看待；數值 &lt; 50 偏空看待。</p>
+                                    <p><span className="text-red-400 font-bold">超買區 (>70)：</span> 買方力道過度集中，隨時可能獲利了結回檔。</p>
+                                    <p><span className="text-green-400 font-bold">超賣區 (&lt;30)：</span> 賣方力道過度宣洩，隨時可能醞釀跌深反彈。</p>
+                                  </div>
+                                </div>
+                              )}
+                              {activeTab === 'chip' && (
+                                <div>
+                                  <p className="font-bold text-blue-400 mb-2 flex items-center text-sm"><Users size={16} className="mr-1"/> 法人籌碼動向說明</p>
+                                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-gray-300">
+                                    <p><span className="text-blue-400 font-bold">外資：</span> 資金龐大，對大型權值股影響力高，偏向看長趨勢。</p>
+                                    <p><span className="text-red-400 font-bold">投信：</span> 國內基金，操作<span className="font-bold text-white">波段連貫性強</span>，連買易有作帳行情。</p>
+                                    <p><span className="text-green-400 font-bold">自營商：</span> 週期極短 (當沖/隔日沖) 或避險居多，參考價值較低。</p>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                        </div>
+                      </div>
+
+                      <div className="bg-gray-800 p-5 rounded-xl border border-gray-700 flex flex-col">
+                        <h3 className="text-lg font-bold mb-4 flex items-center border-b border-gray-700 pb-2">
+                          <AlertCircle size={20} className="mr-2 text-purple-400"/> AI 分析師解讀核心
+                        </h3>
+                        <div className="flex-1 space-y-4 overflow-y-auto max-h-[400px] scrollbar-hide">
+                          {analysis.comments.map((c, i) => (
+                            <div key={i} className="flex gap-3 items-start group">
+                              <div className="w-1.5 h-1.5 bg-blue-500 rounded-full mt-1.5 flex-shrink-0"></div>
+                              <p className="text-sm text-gray-300 leading-relaxed group-hover:text-white transition-colors">{c}</p>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="mt-6 p-4 bg-gray-900 rounded-lg border border-gray-700">
+                          <p className="text-xs font-bold text-yellow-500 mb-2">{analysis.strategyTitle}</p>
+                          <p className="text-xs text-gray-400 leading-relaxed">
+                            {analysis.strategyText}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
